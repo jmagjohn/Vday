@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Be My Valentine</title>
+    <style>
+        /* --- Fonts & Reset --- */
+        @import url('https://fonts.googleapis.com/css2?family=Nunito:wght@400;700&family=Pacifico&display=swap');
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        body {
+            width: 100vw;
+            height: 100vh;
+            overflow: hidden;
+            background: radial-gradient(circle at center, #fce7f3 0%, #fbcfe8 40%, #f472b6 100%);
+            font-family: 'Nunito', sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            color: #831843;
+            user-select: none;
+            touch-action: none;
+        }
+
+        /* --- UI Elements --- */
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            z-index: 10;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: space-between; /* Pushes title top, instructions bottom */
+            padding-top: 4rem;
+            padding-bottom: 6rem;
+        }
+
+        h1 {
+            font-family: 'Pacifico', cursive;
+            font-size: 3rem;
+            color: #db2777;
+            text-shadow: 2px 2px 0px rgba(255, 255, 255, 0.5);
+            margin: 0;
+            pointer-events: auto;
+            text-align: center;
+            line-height: 1.2;
+            padding: 0 1rem;
+        }
+
+        p.subtitle {
+            font-size: 1.1rem;
+            color: #be185d;
+            opacity: 0.9;
+            font-weight: 700;
+            letter-spacing: 1px;
+            background: rgba(255, 255, 255, 0.6);
+            backdrop-filter: blur(4px);
+            padding: 12px 24px;
+            border-radius: 50px;
+            box-shadow: 0 4px 15px rgba(190, 24, 93, 0.1);
+            transform: translateY(0);
+            animation: float 3s ease-in-out infinite;
+        }
+
+        @keyframes float {
+            0%, 100% { transform: translateY(0); }
+            50% { transform: translateY(-5px); }
+        }
+
+        /* --- Canvas & Floating Layer --- */
+        #canvas-container {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 1;
+            cursor: grab;
+        }
+
+        #canvas-container:active {
+            cursor: grabbing;
+        }
+
+        #floating-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            overflow: hidden;
+            z-index: 5;
+        }
+
+        /* --- Floating Emoji Animation --- */
+        .floating-emoji {
+            position: absolute;
+            font-size: 2.5rem;
+            pointer-events: none;
+            transform: translate(-50%, -50%);
+            animation: burst 1.2s cubic-bezier(0.1, 0.9, 0.2, 1) forwards;
+            filter: drop-shadow(0 2px 4px rgba(0,0,0,0.1));
+        }
+
+        @keyframes burst {
+            0% {
+                opacity: 1;
+                transform: translate(-50%, -50%) scale(0.2);
+            }
+            40% {
+                opacity: 1;
+            }
+            100% {
+                opacity: 0;
+                transform: translate(
+                    calc(-50% + var(--burst-x)),
+                    calc(-50% + var(--burst-y))
+                ) scale(1.5) rotate(var(--rot));
+            }
+        }
+
+        @media (max-width: 600px) {
+            h1 { font-size: 2.5rem; }
+            #ui-layer { padding-bottom: 5rem; }
+        }
+    </style>
+</head>
+<body>
+
+    <!-- 3D Canvas -->
+    <div id="canvas-container"></div>
+
+    <!-- Floating Emojis -->
+    <div id="floating-layer"></div>
+
+    <!-- UI Overlay -->
+    <div id="ui-layer">
+        <h1>Happy Valentine's Day</h1>
+        <p class="subtitle">Spin me & Tap me!</p>
+    </div>
+
+    <!-- Three.js from CDN -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+    <script>
+        // --- CONFIGURATION ---
+        const CONFIG = {
+            colors: {
+                heart: 0xff0055,
+                emissive: 0xaa0033,
+            },
+            particles: [
+                "❤️", "💖", "💝", "🍬", "🍭", "🍫", "🌹", "💋", "🥰", "🧁", "🍓", "🍒", "💌", "✨", "🔥"
+            ],
+            baseScale: 0.35
+        };
+
+        // --- DOM ELEMENTS ---
+        const container = document.getElementById('canvas-container');
+        const floatingLayer = document.getElementById('floating-layer');
+
+        // --- STATE ---
+        let scene, camera, renderer, heartMesh;
+        let time = 0;
+        let basePositions = []; 
+        let ripples = []; 
+
+        // Interaction State
+        let isDragging = false; 
+        let startPointer = { x: 0, y: 0 };
+        let lastPointer = { x: 0, y: 0 };
+        const dragThreshold = 5; 
+        
+        const raycaster = new THREE.Raycaster();
+        const mouse = new THREE.Vector2();
+        
+        // Physics
+        let scaleSpring = { value: 1, target: 1, velocity: 0, stiffness: 0.2, damping: 0.6 };
+        let rotationVelocity = { x: 0.005, y: 0.01 }; 
+
+        // --- INIT THREE.JS ---
+        function init() {
+            scene = new THREE.Scene();
+            
+            const aspect = container.clientWidth / container.clientHeight;
+            camera = new THREE.PerspectiveCamera(45, aspect, 0.1, 100);
+            camera.position.z = 20;
+
+            renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
+            renderer.setSize(container.clientWidth, container.clientHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            container.appendChild(renderer.domElement);
+
+            // Lighting
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.7);
+            scene.add(ambientLight);
+            const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+            dirLight.position.set(5, 10, 7);
+            scene.add(dirLight);
+            const pointLight = new THREE.PointLight(0xff99cc, 1.2, 20);
+            pointLight.position.set(-5, 5, 5);
+            scene.add(pointLight);
+
+            createHeart();
+
+            window.addEventListener('resize', onWindowResize);
+            
+            // Pointer Events
+            container.addEventListener('pointerdown', onPointerDown);
+            container.addEventListener('pointermove', onPointerMove);
+            container.addEventListener('pointerup', onPointerUp);
+            container.addEventListener('pointerleave', onPointerUp);
+
+            animate();
+        }
+
+        function createHeart() {
+            const x = 0, y = 0;
+            const heartShape = new THREE.Shape();
+
+            heartShape.moveTo( x + 5, y + 5 );
+            heartShape.bezierCurveTo( x + 5, y + 5, x + 4, y, x, y );
+            heartShape.bezierCurveTo( x - 6, y, x - 6, y + 7,x - 6, y + 7 );
+            heartShape.bezierCurveTo( x - 6, y + 11, x - 3, y + 15.4, x + 5, y + 19 );
+            heartShape.bezierCurveTo( x + 12, y + 15.4, x + 16, y + 11, x + 16, y + 7 );
+            heartShape.bezierCurveTo( x + 16, y + 7, x + 16, y, x + 10, y );
+            heartShape.bezierCurveTo( x + 7, y, x + 5, y + 5, x + 5, y + 5 );
+
+            const extrudeSettings = {
+                steps: 2, 
+                depth: 3, 
+                bevelEnabled: true,
+                bevelThickness: 1.5,
+                bevelSize: 1,
+                bevelSegments: 12, 
+                curveSegments: 20 
+            };
+
+            const geometry = new THREE.ExtrudeGeometry( heartShape, extrudeSettings );
+            geometry.center(); 
+            geometry.rotateZ(Math.PI); 
+
+            // Save base positions for vertex shader logic
+            const posAttribute = geometry.attributes.position;
+            for (let i = 0; i < posAttribute.count; i++) {
+                basePositions.push(new THREE.Vector3(
+                    posAttribute.getX(i),
+                    posAttribute.getY(i),
+                    posAttribute.getZ(i)
+                ));
+            }
+
+            const material = new THREE.MeshPhysicalMaterial({
+                color: CONFIG.colors.heart,
+                emissive: CONFIG.colors.emissive,
+                emissiveIntensity: 0.25,
+                roughness: 0.15,
+                metalness: 0.1,
+                clearcoat: 1.0,
+                clearcoatRoughness: 0.05,
+            });
+
+            heartMesh = new THREE.Mesh(geometry, material);
+            const s = CONFIG.baseScale;
+            heartMesh.scale.set(s, s, s);
+            scene.add(heartMesh);
+        }
+
+        // --- ANIMATION & PHYSICS LOOP ---
+        function animate() {
+            requestAnimationFrame(animate);
+            const dt = 0.016; 
+            time += dt;
+
+            if (heartMesh) {
+                // 1. Spring Physics for Scale (Bounce)
+                const force = (scaleSpring.target - scaleSpring.value) * scaleSpring.stiffness;
+                scaleSpring.velocity += force;
+                scaleSpring.velocity *= scaleSpring.damping;
+                scaleSpring.value += scaleSpring.velocity;
+
+                // 2. Idle Heartbeat
+                const heartbeat = 1 + Math.sin(time * 3) * 0.02;
+                
+                // Apply Scale
+                const finalScale = scaleSpring.value * heartbeat * CONFIG.baseScale;
+                heartMesh.scale.set(finalScale, finalScale, finalScale);
+
+                // 3. Rotation Logic
+                if (!isDragging) {
+                    // Apply momentum
+                    heartMesh.rotation.y += rotationVelocity.y;
+                    heartMesh.rotation.x += rotationVelocity.x;
+                    
+                    // Friction
+                    rotationVelocity.x *= 0.98;
+                    rotationVelocity.y *= 0.98;
+                }
+
+                // 4. Ripple Physics
+                updateRipples(dt);
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        // --- RIPPLE LOGIC ---
+        function updateRipples(dt) {
+            const geometry = heartMesh.geometry;
+            const positionAttr = geometry.attributes.position;
+            const normalAttr = geometry.attributes.normal;
+            const vertex = new THREE.Vector3();
+            const normal = new THREE.Vector3();
+
+            for (let i = 0; i < positionAttr.count; i++) {
+                vertex.copy(basePositions[i]);
+                normal.fromBufferAttribute(normalAttr, i);
+
+                const wave1 = Math.sin(vertex.x * 0.5 + time * 1.2);
+                const wave2 = Math.cos(vertex.y * 0.3 + time * 1.5);
+                const idle = (wave1 + wave2) * 0.05;
+
+                let rippleOffset = 0;
+                if (ripples.length > 0) {
+                    for (let r = ripples.length - 1; r >= 0; r--) {
+                        const event = ripples[r];
+                        const age = time - event.startTime;
+                        
+                        if (age < 0 || age > 2.5) continue;
+
+                        const impact = Math.max(0, normal.dot(event.dir));
+                        const waveFront = age * 6.0; 
+                        const radialOffset = Math.acos(Math.max(-1, Math.min(1, impact))); 
+                        const dist = (radialOffset * 5) - waveFront;
+
+                        const envelope = Math.exp(-Math.abs(dist) * 2.0) * Math.exp(-age * 1.5) * event.strength;
+                        rippleOffset += envelope * Math.sin(dist * 8.0);
+                    }
+                }
+
+                vertex.addScaledVector(normal, idle + rippleOffset * 0.5);
+                positionAttr.setXYZ(i, vertex.x, vertex.y, vertex.z);
+            }
+
+            positionAttr.needsUpdate = true;
+            
+            for (let i = ripples.length - 1; i >= 0; i--) {
+                if (time - ripples[i].startTime > 2.5) ripples.splice(i, 1);
+            }
+        }
+
+        function triggerRipple(point) {
+            const localPoint = heartMesh.worldToLocal(point.clone());
+            const dir = localPoint.normalize(); 
+            ripples.push({ dir: dir, startTime: time, strength: 2.5 });
+        }
+
+        // --- INTERACTION LOGIC ---
+        
+        function onPointerDown(event) {
+            // Track start position for drag detection
+            startPointer.x = event.clientX;
+            startPointer.y = event.clientY;
+            lastPointer.x = event.clientX;
+            lastPointer.y = event.clientY;
+
+            // Immediate feedback: Check if we hit the heart
+            const rect = renderer.domElement.getBoundingClientRect();
+            mouse.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+            mouse.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+            raycaster.setFromCamera(mouse, camera);
+
+            const intersects = raycaster.intersectObject(heartMesh);
+            if (intersects.length > 0) {
+                // It's a hit! Trigger visual effects immediately (Spam capability)
+                triggerEffects(intersects[0].point);
+            }
+        }
+
+        function onPointerMove(event) {
+            // Calculate distance moved since down
+            const dist = Math.sqrt(
+                Math.pow(event.clientX - startPointer.x, 2) + 
+                Math.pow(event.clientY - startPointer.y, 2)
+            );
+
+            // If we have moved past threshold, we are dragging. Take control.
+            if (dist > dragThreshold) {
+                isDragging = true;
+                
+                const dx = event.clientX - lastPointer.x;
+                const dy = event.clientY - lastPointer.y;
+                
+                lastPointer.x = event.clientX;
+                lastPointer.y = event.clientY;
+
+                const ROTATION_SPEED = 0.008;
+                
+                if (heartMesh) {
+                    heartMesh.rotation.y += dx * ROTATION_SPEED;
+                    heartMesh.rotation.x += dy * ROTATION_SPEED;
+                    
+                    // Update velocity for when we release
+                    rotationVelocity.x = dy * ROTATION_SPEED;
+                    rotationVelocity.y = dx * ROTATION_SPEED;
+                }
+            }
+        }
+
+        function onPointerUp() {
+            // Release control back to physics
+            isDragging = false;
+            scaleSpring.target = 1; 
+        }
+
+        function triggerEffects(point) {
+            // A. Bounce (Additive to feel responsive)
+            scaleSpring.velocity = 0.6; 
+            scaleSpring.target = 1;
+
+            // B. Ripple
+            triggerRipple(point);
+
+            // C. Emojis
+            const screenPos = point.clone();
+            screenPos.project(camera);
+            const x = (screenPos.x * .5 + .5) * container.clientWidth;
+            const y = (screenPos.y * -.5 + .5) * container.clientHeight;
+            
+            spawnEmojis(x, y, 8);
+        }
+
+        // --- EMOJI SYSTEM ---
+        function randomFrom(array) {
+            return array[Math.floor(Math.random() * array.length)];
+        }
+
+        function spawnEmojis(centerX, centerY, count) {
+            if (!floatingLayer) return;
+
+            for (let i = 0; i < count; i++) {
+                const emoji = document.createElement("div");
+                emoji.className = "floating-emoji";
+                emoji.textContent = randomFrom(CONFIG.particles);
+
+                const jitter = 30;
+                const startX = centerX + (Math.random() - 0.5) * jitter;
+                const startY = centerY + (Math.random() - 0.5) * jitter;
+
+                emoji.style.left = `${startX}px`;
+                emoji.style.top = `${startY}px`;
+
+                const angle = Math.random() * Math.PI * 2;
+                const distance = 100 + Math.random() * 150;
+                
+                const burstX = Math.cos(angle) * distance;
+                const burstY = Math.sin(angle) * distance;
+                const rotation = (Math.random() - 0.5) * 360;
+
+                emoji.style.setProperty("--burst-x", `${burstX}px`);
+                emoji.style.setProperty("--burst-y", `${burstY}px`);
+                emoji.style.setProperty("--rot", `${rotation}deg`);
+
+                floatingLayer.appendChild(emoji);
+
+                emoji.addEventListener("animationend", () => {
+                    emoji.remove();
+                });
+            }
+        }
+
+        function onWindowResize() {
+            camera.aspect = container.clientWidth / container.clientHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(container.clientWidth, container.clientHeight);
+        }
+
+        init();
+
+    </script>
+</body>
+</html>
+
+
